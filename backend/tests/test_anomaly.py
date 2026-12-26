@@ -192,6 +192,20 @@ def test_upload_spike_alerts_past_threshold():
     assert [a.type for a in alerts[n_before:]].count("UPLOAD_SPIKE") == 0
 
 
+def test_upload_spike_fires_at_the_default_threshold():
+    """EN: The default 50 MB/min ceiling is reachable. The window has to keep
+    the bytes of the whole minute, not just the last few hundred packets, or a
+    process can upload past the ceiling without ever tripping the rule.
+    FR: Le plafond par défaut de 50 Mo/min doit être atteignable. La fenêtre
+    doit retenir les octets de toute la minute, pas seulement les quelques
+    centaines de derniers paquets."""
+    det = AnomalyDetector()
+    alerts = []
+    for _ in range(60 * 1024 * 1024 // 1460):
+        alerts += det.analyze_packet(pkt(size=1460, process="uploader"), {"hostname": "x.io"})
+    assert "UPLOAD_SPIKE" in [a.type for a in alerts]
+
+
 def test_upload_spike_disabled_with_zero():
     """EN: upload_threshold_mb <= 0 disables the rule entirely.
     FR: upload_threshold_mb <= 0 désactive la règle."""

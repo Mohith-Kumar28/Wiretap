@@ -335,12 +335,16 @@ class AnomalyDetector:
         self._byte_window: dict[str, deque] = defaultdict(lambda: deque(maxlen=5000))
         self._byte_baseline: dict[str, deque] = defaultdict(lambda: deque(maxlen=10))
         self._byte_last_fold: dict[str, float] = {}
-        # EN: (ts, bytes) outbound events per PROCESS NAME for UPLOAD_SPIKE,
-        #     plus the user watchlist (ips/domains) and its threshold.
-        # FR: Événements (ts, octets) sortants par NOM DE PROCESSUS pour
-        #     UPLOAD_SPIKE, plus la watchlist utilisateur (ip/domaines) et
-        #     son seuil.
-        self._proc_upload: dict[str, deque] = defaultdict(lambda: deque(maxlen=500))
+        # EN: (second, bytes) outbound totals per PROCESS NAME for
+        #     UPLOAD_SPIKE — one bucket per second of the window, so the rule
+        #     can see a whole minute of uploads — plus the user watchlist
+        #     (ips/domains) and its threshold.
+        # FR: Totaux (seconde, octets) sortants par NOM DE PROCESSUS pour
+        #     UPLOAD_SPIKE — un seau par seconde de la fenêtre, pour que la
+        #     règle voie une minute entière d'émission — plus la watchlist
+        #     utilisateur (ip/domaines) et son seuil.
+        self._proc_upload: dict[str, deque] = defaultdict(
+            lambda: deque(maxlen=UPLOAD_WINDOW_S + 1))
         self._upload_threshold_b = UPLOAD_DEFAULT_MB * 1024 * 1024
         self._watch_ips: set[str] = set()
         self._watch_domains: set[str] = set()
@@ -878,9 +882,19 @@ class AnomalyDetector:
             if len(self._proc_upload) > MAX_TRACKED_PROCS:
                 self._proc_upload.clear()
                 dq = self._proc_upload[pkt.process_name]
-        dq.append((now, pkt.size))
-        cutoff = now - UPLOAD_WINDOW_S
-        while dq and dq[0][0] < cutoff:
+        # EN: One bucket per second, not one entry per packet: a minute of a
+        #     fast upload is far more packets than a bounded list can hold,
+        #     and the total is what the ceiling is about.
+        # FR: Un seau par seconde, pas une entrée par paquet : une minute
+        #     d'émission rapide représente bien plus de paquets qu'une liste
+        #     bornée n'en retient, et c'est le total qui compte.
+        second = int(now)
+        if dq and dq[-1][0] == second:
+            dq[-1] = (second, dq[-1][1] + pkt.size)
+        else:
+            dq.append((second, pkt.size))
+        cutoff = second - UPLOAD_WINDOW_S
+        while dq and dq[0][0] <= cutoff:
             dq.popleft()
         total = sum(b for _, b in dq)
         if total < self._upload_threshold_b:
